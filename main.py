@@ -1,139 +1,239 @@
 #!/usr/bin/env python3
-"""THE WORLD TODAY — one image summing up the world news of
-Wednesday 26 November 2026. Draws a newspaper front page and writes
-a deterministic 1024x1024 PNG to $MAKEFUN_OUTPUT_DIR/entry.png
-(default /output/entry.png). Stdlib + Pillow only, no network."""
+"""THE WORLD TODAY -- one-page newspaper summing up the world news of
+Thursday 26 November 2026. Pure stdlib, no network, fully deterministic:
+the same bytes come out of every run.
 
+Draws a 1024x1024 PNG with a 5x7 bitmap font scaled up: masthead, lead
+story (Iran-blamed drone strike kills two in Kuwait) and six briefs from
+across regions and fields, all as reported on 26 November 2026.
+
+Replaces the failed 26 Nov entry (commit 92ee961), which imported Pillow
+and hard-coded DejaVu font paths: the grader runs stdlib only, so that
+program exited with code 1 before drawing anything. This version uses a
+zlib+struct PNG encoder and a built-in bitmap font instead.
+"""
 import os
-from PIL import Image, ImageDraw, ImageFont
+import random
+import struct
+import zlib
 
 W, H = 1024, 1024
-INK = (18, 18, 18)
 PAPER = (250, 247, 238)
+INK = (18, 18, 18)
 RED = (150, 30, 25)
 GREY = (90, 86, 78)
+BODY = (50, 48, 44)
+SKY = (38, 48, 66)
+NIGHT = (16, 20, 30)
+SUN = (214, 158, 74)
+LIT = (232, 196, 110)
+RULE_LT = (200, 196, 186)
 
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
-SERIF_B = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SERIF_I = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
-SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+# ---------------------------------------------------------------- 5x7 font
+# Each glyph is 7 rows of 5 characters ('#' = ink, '.' = blank).
+FONT = {
+    'A': (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    'B': ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    'C': (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    'D': ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    'E': ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    'F': ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    'G': (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
+    'H': ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    'I': (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    'J': ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    'K': ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    'L': ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    'M': ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    'N': ("#...#", "##..#", "##..#", "#.#.#", "#..##", "#..##", "#...#"),
+    'O': (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    'P': ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    'Q': (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    'R': ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
+    'S': (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    'T': ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    'U': ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    'V': ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    'W': ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    'X': ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
+    'Y': ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    'Z': ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    '0': (".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###."),
+    '1': ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    '2': (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    '3': ("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
+    '4': ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    '5': ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    '6': (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
+    '7': ("#####", "....#", "...#.", "..#..", "..#..", "..#..", "..#.."),
+    '8': (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    '9': (".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
+    '.': (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
+    ',': (".....", ".....", ".....", ".....", ".##..", ".##..", ".#..."),
+    ':': (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
+    ';': (".....", ".##..", ".##..", ".....", ".##..", ".##..", ".#..."),
+    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
+    '"': (".#.#.", ".#.#.", ".....", ".....", ".....", ".....", "....."),
+    '!': ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
+    '?': (".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."),
+    '-': (".....", ".....", ".....", ".###.", ".....", ".....", "....."),
+    '(': ("...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."),
+    ')': (".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."),
+    '/': ("....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."),
+    '&': (".##..", "#..#.", "#..#.", ".#...", "#.#.#", "#..#.", ".##.#"),
+    '%': ("##..#", "##.#.", "...#.", "..#..", ".#...", "#.##.", "#..##"),
+    '$': ("..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."),
+    '+': (".....", "..#..", "..#..", ".###.", "..#..", "..#..", "....."),
+    '=': (".....", ".....", "#####", ".....", "#####", ".....", "....."),
+    '*': (".....", ".#.#.", "..#..", "#####", "..#..", ".#.#.", "....."),
+    ' ': (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+}
+CHAR_W, CHAR_H = 6, 7  # advance width, glyph height (font units)
 
 
-def font(path, size):
-    return ImageFont.truetype(path, size)
+def norm(text):
+    return (text.replace("\u2019", "'").replace("\u2018", "'")
+                .replace("\u2014", "-").replace("\u2013", "-")
+                .replace("\u2022", "-").replace("\u20ac", "EUR").upper())
 
 
-def wrap(draw, text, fnt, max_w):
-    words, lines, cur = text.split(), [], ""
-    for w in words:
-        trial = (cur + " " + w).strip()
-        if draw.textlength(trial, font=fnt) <= max_w:
-            cur = trial
-        else:
-            if cur:
+# ------------------------------------------------------------------- canvas
+class Canvas:
+    def __init__(self, w, h, bg):
+        self.w, self.h = w, h
+        self.px = bytearray(bg * (w * h))
+
+    def rect(self, x, y, w, h, color):
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(self.w, x + w), min(self.h, y + h)
+        if x1 <= x0 or y1 <= y0:
+            return
+        row = bytes(color) * (x1 - x0)
+        for yy in range(y0, y1):
+            i = (yy * self.w + x0) * 3
+            self.px[i:i + len(row)] = row
+
+    def circle(self, cx, cy, r, color):
+        for dy in range(-r, r + 1):
+            dx = int((r * r - dy * dy) ** 0.5)
+            self.rect(cx - dx, cy + dy, 2 * dx + 1, 1, color)
+
+    def hline(self, x, y, w, color, t=1):
+        self.rect(x, y, w, t, color)
+
+    def text(self, x, y, s, scale, color):
+        s = norm(s)
+        cx = x
+        for ch in s:
+            glyph = FONT.get(ch, FONT[' '])
+            for gy, row in enumerate(glyph):
+                for gx, bit in enumerate(row):
+                    if bit == '#':
+                        self.rect(cx + gx * scale, y + gy * scale,
+                                  scale, scale, color)
+            cx += CHAR_W * scale
+        return cx
+
+    def text_w(self, s, scale):
+        return len(norm(s)) * CHAR_W * scale
+
+    def text_center(self, y, s, scale, color, x0=0, x1=None):
+        x1 = self.w if x1 is None else x1
+        w = self.text_w(s, scale)
+        self.text(x0 + (x1 - x0 - w) // 2, y, s, scale, color)
+
+    def wrap(self, s, scale, max_w):
+        """Greedy word wrap; returns list of lines."""
+        s = norm(s)
+        words, lines, cur = s.split(' '), [], ''
+        for wd in words:
+            trial = (cur + ' ' + wd).strip()
+            if self.text_w(trial, scale) <= max_w or not cur:
+                cur = trial
+            else:
                 lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
-    return lines
+                cur = wd
+        if cur:
+            lines.append(cur)
+        return lines
+
+    def para(self, x, y, s, scale, color, max_w, leading=None):
+        lead = leading if leading is not None else CHAR_H * scale + 4
+        for line in self.wrap(s, scale, max_w):
+            self.text(x, y, line, scale, color)
+            y += lead
+        return y
 
 
-def draw_center(draw, y, text, fnt, fill=INK, x0=0, x1=W):
-    w = draw.textlength(text, font=fnt)
-    draw.text(((x0 + x1 - w) / 2, y), text, font=fnt, fill=fill)
-    return y + fnt.size
-
-
-def rule(draw, y, x0=36, x1=988, width=2):
-    draw.line([(x0, y), (x1, y)], fill=INK, width=width)
-
-
-def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-    x0, x1 = 36, 988
-    cw = x1 - x0
-
-    # ---- Masthead ----
-    f_mast = font(SERIF_B, 68)
-    y = 24
-    draw_center(d, y, "THE WORLD TODAY", f_mast)
-    y = 24 + 68 + 10
-    rule(d, y, width=4)
-    rule(d, y + 6, width=1)
-
-    # ---- Dateline bar (one row) ----
-    y += 14
-    f_date = font(SANS_B, 28)
-    draw_center(d, y, "WEDNESDAY 26 NOVEMBER 2026", f_date)
-    f_small = font(SANS, 18)
-    d.text((x0, y + 5), "ONE DAY'S NEWS", font=f_small, fill=GREY)
-    d.text((x1 - d.textlength("FREE", font=f_small), y + 5), "FREE",
-           font=f_small, fill=GREY)
-    y += 40
-    rule(d, y, width=4)
-    rule(d, y + 6, width=1)
-    y += 16
-
-    # ---- Lead kicker + headline (fixed two lines, always fits) ----
-    f_kick = font(SANS_B, 21)
-    d.text((x0, y), "LEAD STORY  —  MIDDLE EAST", font=f_kick, fill=RED)
-    y += 28
-    f_head = font(SERIF_B, 54)
-    for line in ("IRAN-BLAMED DRONE STRIKE", "KILLS TWO IN KUWAIT"):
-        d.text((x0, y), line, font=f_head, fill=INK)
-        y += 62
-    y += 2
-    f_deck = font(SERIF_I, 24)
-    deck = ("Two Italian technicians are dead after a drone strike in "
-            "Kuwait. Italy and Kuwait blame Iran; Tehran denies any role.")
-    for line in wrap(d, deck, f_deck, cw):
-        d.text((x0, y), line, font=f_deck, fill=INK)
-        y += 31
-    y += 8
-
-    # ---- Lead illustration: drone over a Gulf skyline at dusk ----
-    pic_h = 120
-    d.rectangle([x0, y, x1, y + pic_h], outline=INK, width=2)
-    d.rectangle([x0 + 2, y + 2, x1 - 2, y + pic_h - 2], fill=(38, 48, 66))
-    # sun / glow
-    d.ellipse([x1 - 160, y + 14, x1 - 96, y + 78], fill=(214, 158, 74))
-    # skyline
-    import random
+# ------------------------------------------------------- lead illustration
+def draw_picture(cv, x, y, w, h):
+    """Drone over a Gulf skyline at dusk, inside a ruled frame."""
+    cv.rect(x, y, w, h, INK)                    # frame
+    cv.rect(x + 2, y + 2, w - 4, h - 4, SKY)    # dusk sky
+    cv.circle(x + w - 128, y + 46, 32, SUN)     # low sun
+    # skyline: seeded so every run draws the same buildings
     rng = random.Random(26112026)
-    bx = x0 + 8
-    while bx < x1 - 60:
+    bx = x + 8
+    while bx < x + w - 60:
         bw = rng.randint(34, 70)
-        bh = rng.randint(40, 130)
-        d.rectangle([bx, y + pic_h - 4 - bh, bx + bw, y + pic_h - 4],
-                    fill=(16, 20, 30))
-        for wy in range(y + pic_h - bh, y + pic_h - 12, 18):
+        bh = rng.randint(40, 110)
+        cv.rect(bx, y + h - 4 - bh, bw, bh, NIGHT)
+        for wy in range(max(y + 8, y + h - 4 - bh + 6), y + h - 12, 18):
             for wx in range(bx + 8, bx + bw - 6, 16):
                 if rng.random() < 0.5:
-                    d.rectangle([wx, wy, wx + 6, wy + 8],
-                                fill=(232, 196, 110))
+                    cv.rect(wx, wy, 6, 8, LIT)
         bx += bw + 6
-    # drone silhouette
-    dx, dy = 300, y + 48
-    d.ellipse([dx - 70, dy - 8, dx + 70, dy + 8], fill=(12, 12, 14))
-    d.rectangle([dx - 34, dy - 2, dx + 34, dy + 14], fill=(12, 12, 14))
-    d.ellipse([dx - 14, dy + 12, dx + 14, dy + 30], fill=(12, 12, 14))
-    d.line([(dx - 96, dy - 6), (dx + 96, dy - 6)], fill=(12, 12, 14), width=4)
-    d.ellipse([dx - 116, dy - 14, dx - 76, dy + 2], outline=(12, 12, 14),
-              width=3)
-    d.ellipse([dx + 76, dy - 14, dx + 116, dy + 2], outline=(12, 12, 14),
-              width=3)
+    # drone silhouette, left of centre
+    dx, dy = x + 264, y + 48
+    cv.rect(dx - 96, dy - 6, 193, 4, (12, 12, 14))
+    cv.circle(dx - 96, dy - 4, 4, (12, 12, 14))
+    cv.circle(dx + 96, dy - 4, 4, (12, 12, 14))
+    cv.rect(dx - 70, dy - 8, 140, 16, (12, 12, 14))
+    cv.rect(dx - 34, dy - 2, 68, 16, (12, 12, 14))
+    cv.circle(dx, dy + 21, 14, (12, 12, 14))
     # blast flash on the ground, kept inside the frame
-    ex, ey = 760, y + pic_h - 52
+    ex, ey = x + 724, y + h - 52
     for r, col in ((38, (240, 120, 40)), (25, (250, 190, 80)),
                    (13, (255, 235, 160))):
-        d.ellipse([ex - r, ey - r, ex + r, ey + r], fill=col)
-    y += pic_h + 10
-    rule(d, y, width=2)
+        cv.circle(ex, ey, r, col)
+
+
+# ------------------------------------------------------------------- build
+def build():
+    cv = Canvas(W, H, PAPER)
+    M = 36                      # page margin
+    CW = W - 2 * M              # content width
+
+    # --- masthead ------------------------------------------------------
+    cv.text_center(28, "THE WORLD TODAY", 7, INK)
+    cv.hline(M, 90, CW, INK, 4)
+    cv.hline(M, 97, CW, INK, 1)
+
+    # --- dateline bar --------------------------------------------------
+    cv.text_center(108, "THURSDAY 26 NOVEMBER 2026", 4, INK)
+    cv.text(M, 113, "ONE DAY'S NEWS", 2, GREY)
+    cv.text(W - M - cv.text_w("FREE", 2), 113, "FREE", 2, GREY)
+    cv.hline(M, 146, CW, INK, 4)
+    cv.hline(M, 153, CW, INK, 1)
+
+    # --- lead story ----------------------------------------------------
+    y = 170
+    cv.text(M, y, "LEAD STORY - MIDDLE EAST", 2, RED)
+    y = 196
+    cv.text(M, y, "IRAN-BLAMED DRONE STRIKE", 5, INK)
+    cv.text(M, y + 44, "KILLS TWO IN KUWAIT", 5, INK)
+    y = 292
+    y = cv.para(M, y,
+                "Two Italian technicians are dead after a drone strike in "
+                "Kuwait. Italy and Kuwait blame Iran; Tehran denies any role.",
+                2, INK, CW, leading=18)
+    y = 340
+    draw_picture(cv, M, y, CW, 120)
+    y += 120 + 10
+    cv.hline(M, y, CW, INK, 2)
     y += 14
 
-    # ---- Briefs: 2 columns x 3 rows ----
+    # --- briefs: 2 columns x 3 rows ------------------------------------
     briefs = [
         ("EUROPE", "Spaniard to lead the ECB",
          "Pablo Hernandez de Cos is chosen to succeed Christine Lagarde."),
@@ -151,41 +251,60 @@ def main():
         ("TRADE", "US proposes tariffs on 14 partners",
          "Washington proposes new tariffs covering 14 trading partners."),
     ]
-    f_bkick = font(SANS_B, 19)
-    f_bhead = font(SERIF_B, 24)
-    f_bbody = font(SERIF, 19)
-    col_w = (cw - 28) // 2
+    col_w = (CW - 28) // 2
     row_h = 150
     for i, (kick, head, body) in enumerate(briefs):
         col = i % 2
         row = i // 2
-        bx0 = x0 + col * (col_w + 28)
+        bx = M + col * (col_w + 28)
         by = y + row * row_h
         if col == 1:
-            d.line([(x0 + col_w + 14, by), (x0 + col_w + 14,
-                    by + row_h - 14)], fill=(200, 196, 186), width=1)
-        d.text((bx0, by), kick, font=f_bkick, fill=RED)
-        by += 26
-        for line in wrap(d, head, f_bhead, col_w):
-            d.text((bx0, by), line, font=f_bhead, fill=INK)
-            by += 28
-        for line in wrap(d, body, f_bbody, col_w):
-            d.text((bx0, by), line, font=f_bbody, fill=(50, 48, 44))
-            by += 24
+            cv.rect(M + col_w + 14, by, 1, row_h - 14, RULE_LT)
+        cv.text(bx, by, kick, 2, RED)
+        hy = by + 22
+        for line in cv.wrap(head, 3, col_w):
+            cv.text(bx, hy, line, 3, INK)
+            hy += 25
+        cv.para(bx, hy + 4, body, 2, BODY, col_w, leading=18)
     y += 3 * row_h + 4
 
-    # ---- Footer ----
-    rule(d, y, width=4)
-    y += 10
-    f_foot = font(SANS_B, 18)
-    draw_center(d, y, "THE WORLD TODAY  •  WEDNESDAY 26 NOVEMBER 2026  •  "
-                "ONE DAY'S NEWS IN ONE IMAGE", f_foot, fill=GREY)
+    # --- footer --------------------------------------------------------
+    cv.hline(M, y, CW, INK, 4)
+    cv.text_center(y + 16,
+                   "THE WORLD TODAY - THURSDAY 26 NOVEMBER 2026 - "
+                   "ONE DAY'S NEWS IN ONE IMAGE",
+                   2, GREY)
+    return cv
 
-    outdir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(outdir, exist_ok=True)
-    path = os.path.join(outdir, "entry.png")
-    img.save(path, format="PNG")
-    print("wrote", path, img.size)
+
+# ------------------------------------------------------------------- PNG out
+def write_png(cv, path):
+    raw = bytearray()
+    stride = W * 3
+    for yy in range(H):
+        raw.append(0)  # filter: none
+        raw += cv.px[yy * stride:(yy + 1) * stride]
+    comp = zlib.compress(bytes(raw), 9)
+
+    def chunk(kind, data):
+        c = struct.pack(">I", len(data)) + kind + data
+        return c + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", comp)
+    png += chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+    return len(png)
+
+
+def main():
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, "entry.png")
+    size = write_png(build(), path)
+    print("wrote %s (%d bytes)" % (path, size))
 
 
 if __name__ == "__main__":
